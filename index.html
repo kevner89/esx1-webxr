@@ -490,6 +490,24 @@ function buildOverlay() {
 // Drehregler ziehen
 let activeKnob = null;
 const pressAnims = [];
+// Taste sichtbar eindrücken und wieder zurückfedern lassen
+function pressButton(obj) {
+  if (!obj || pressAnims.some(a => a.obj === obj)) return;
+  pressAnims.push({ obj, baseY: obj.position.y, t0: performance.now() });
+}
+function updatePressAnims() {
+  const now = performance.now();
+  for (let i = pressAnims.length - 1; i >= 0; i--) {
+    const a = pressAnims[i];
+    const t = (now - a.t0) / 220; // 220 ms: runter und zurück
+    if (t >= 1) {
+      a.obj.position.y = a.baseY;
+      pressAnims.splice(i, 1);
+    } else {
+      a.obj.position.y = a.baseY - Math.sin(t * Math.PI) * 0.004;
+    }
+  }
+}
 function knobKind(name) {
   const n = (name || '').toLowerCase();
   if (n.includes('tempo')) return 'tempo';
@@ -788,12 +806,14 @@ renderer.setAnimationLoop(() => {
   controls.enabled = !presenting;
   if (!presenting) controls.update();
   updateGrab();
+  updatePressAnims();
   if (activeKnob) {
     activeKnob.ctrl.getWorldPosition(pa);
     const dy = pa.y - activeKnob.startY;
+    const dx = pa.x - (activeKnob.startX ?? pa.x);
     const range = activeKnob.kind === 'filter' ? 14000
       : activeKnob.kind === 'tempo' ? 140 : 100;
-    const val = activeKnob.startVal + dy * range * 2;
+    const val = activeKnob.startVal + (dy + dx) * range * 2;
     applyKnob(activeKnob.kind, val);
     if (activeKnob.overlay) activeKnob.mesh.rotation.z = activeKnob.startRot - dy * 8;
     else {
