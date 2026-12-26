@@ -343,8 +343,9 @@ function setupModelParts() {
   if (!model) return;
   let lcdMesh = null;
   model.traverse(o => {
-    if (!o.isMesh) return;
     const n = (o.name || '').toLowerCase();
+    if (n.includes('knob')) { knobMeshes.push(o); }
+    if (!o.isMesh) return;
     if (!lcdMesh && (n.includes('lcd') || n.includes('display') || n.includes('screen'))) lcdMesh = o;
     const m = n.match(/step\D*(\d{1,2})/);
     if (m && (n.includes('led') || n.includes('button') || n.includes('step'))) {
@@ -376,7 +377,9 @@ function setupModelParts() {
     deviceRoot.add(lcdFallback);
     setStatus('Kein LCD-Bauteil im Modell benannt – Display schwebt über dem Gerät. Drehregler per Laser + Trigger ziehen.');
   }
-  buildOverlay();
+  if (knobMeshes.length === 0 && !lcdMesh) buildOverlay();
+  else setStatus('Modell-Bauteile gefunden: ' + knobMeshes.length + ' Regler' + (lcdMesh ? ', LCD aktiv' : ', kein LCD') + '. Laser auf Regler, Trigger halten, hoch/runter drehen.');
+  drawLCD(); updateStepLights();
 }
 function updateStepLights() {
   stepMeshes.forEach((mesh, i) => {
@@ -595,13 +598,15 @@ function onSelect(c) {
   if (hits.length) {
     pulse(c, 0.5, 50);
     const hitObj = hits[0].object;
-    const hn = (hitObj.name || '').toLowerCase();
-    if (knobMeshes.includes(hitObj) || hn.includes('knob')) {
-      const kind = knobKind(hitObj.name);
+    let knobObj = hitObj;
+    while (knobObj && !(knobObj.name || '').toLowerCase().includes('knob')) knobObj = knobObj.parent;
+    if (knobObj) {
+      const kind = knobKind(knobObj.name);
       c.getWorldPosition(pa);
-      activeKnob = { ctrl: c, mesh: hitObj, kind, startY: pa.y,
-                     startVal: knobValues[kind], startRot: hitObj.rotation.y };
-      setStatus('Regler ' + kind + ': Trigger halten und Controller hoch/runter bewegen.');
+      activeKnob = { ctrl: c, mesh: knobObj, kind, startY: pa.y,
+                     startVal: knobValues[kind], startRot: knobObj.rotation.y,
+                     lastDy: 0, knobName: knobObj.name };
+      setStatus('Regler ' + knobObj.name + ': Trigger halten und Controller hoch/runter bewegen.');
       return;
     }
     const hitName = describeHit(hits[0]);
@@ -787,8 +792,12 @@ renderer.setAnimationLoop(() => {
     const val = activeKnob.startVal + dy * range * 2;
     applyKnob(activeKnob.kind, val);
     if (activeKnob.overlay) activeKnob.mesh.rotation.z = activeKnob.startRot - dy * 8;
-    else { activeKnob.mesh.rotation.y = activeKnob.startRot - dy * 6; }
-    setStatus('Regler ' + activeKnob.kind + ': ' + Math.round(knobValues[activeKnob.kind]));
+    else {
+      const delta = dy - (activeKnob.lastDy || 0);
+      activeKnob.lastDy = dy;
+      activeKnob.mesh.rotateY(-delta * 10);
+    }
+    setStatus('Regler ' + (activeKnob.knobName || activeKnob.kind) + ': ' + Math.round(knobValues[activeKnob.kind]));
   }
   if (presenting) ctrls.forEach(updateHover);
   renderer.render(scene, camera);
