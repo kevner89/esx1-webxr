@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<title>ESX-1 WebXR – Stufe 3</title>
+<title>ESX-1 WebXR – Stufe 4</title>
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
   #ui{position:fixed;left:10px;top:10px;z-index:30;display:flex;gap:8px;flex-wrap:wrap}
@@ -165,6 +165,7 @@ fileInput.addEventListener('change', (e) => {
       deviceRoot.add(model);
       placeOnTable(model);
       hintMesh.visible = false;
+      setupModelParts();
       URL.revokeObjectURL(url);
       setStatus('Modell geladen. Grip am Gehäuse greift es, Trigger auf ein Teil zeigt seinen Namen.');
     },
@@ -186,7 +187,7 @@ const pattern = {
   Clap:  [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,1,0]
 };
 let currentTrack = 'Kick';
-let audioCtx = null, masterGain = null;
+let audioCtx = null, masterGain = null, masterFilter = null;
 let playing = false, currentStep = 0, nextStepTime = 0, schedulerTimer = null;
 
 function ensureAudio() {
@@ -194,7 +195,10 @@ function ensureAudio() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     masterGain = audioCtx.createGain();
     masterGain.gain.value = document.getElementById('vol').value / 100;
-    masterGain.connect(audioCtx.destination);
+    masterFilter = audioCtx.createBiquadFilter();
+    masterFilter.type = 'lowpass';
+    masterFilter.frequency.value = knobValues.filter;
+    masterGain.connect(masterFilter).connect(audioCtx.destination);
   }
   if (audioCtx.state === 'suspended') audioCtx.resume();
 }
@@ -310,6 +314,115 @@ function handleModelHit(name) {
   return false;
 }
 
+
+// ---------- Stufe 4: LCD, Drehregler, rotes Lauflicht ----------
+const knobValues = { tempo: 128, volume: 80, filter: 12000, tube: 0 };
+let lcdCanvas = null, lcdCtx = null, lcdTexture = null, lcdFallback = null;
+let stepMeshes = [], knobMeshes = [];
+
+function drawLCD() {
+  if (!lcdCtx) return;
+  const g = lcdCtx;
+  g.fillStyle = '#f5a623'; g.fillRect(0, 0, 512, 160);
+  g.fillStyle = '#1a1200';
+  g.font = 'bold 44px monospace';
+  g.fillText('ESX-1  ' + document.getElementById('bpm').value + ' BPM', 18, 52);
+  g.font = 'bold 34px monospace';
+  g.fillText(currentTrack + '  Step ' + (currentStep + 1) + '/16', 18, 102);
+  g.font = '28px monospace';
+  g.fillText(playing ? '▶ PLAYING' : '■ STOPPED', 18, 142);
+  for (let i = 0; i < 16; i++) {
+    g.fillStyle = i === currentStep && playing ? '#c8102e'
+      : pattern[currentTrack][i] ? '#1a1200' : 'rgba(26,18,0,.25)';
+    g.fillRect(330 + (i % 8) * 21, 18 + Math.floor(i / 8) * 24, 16, 16);
+  }
+  if (lcdTexture) lcdTexture.needsUpdate = true;
+}
+function setupModelParts() {
+  stepMeshes = []; knobMeshes = [];
+  if (!model) return;
+  let lcdMesh = null;
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    const n = (o.name || '').toLowerCase();
+    if (!lcdMesh && (n.includes('lcd') || n.includes('display') || n.includes('screen'))) lcdMesh = o;
+    const m = n.match(/step\D*(\d{1,2})/);
+    if (m && (n.includes('led') || n.includes('button') || n.includes('step'))) {
+      const idx = parseInt(m[1], 10) - 1;
+      if (idx >= 0 && idx < 16 && !stepMeshes[idx]) {
+        o.material = o.material.clone();
+        stepMeshes[idx] = o;
+      }
+    }
+    if (n.includes('knob') || n.includes('regler') || n.includes('tempo') ||
+        n.includes('volume') || n.includes('filter') || n.includes('tube') ||
+        n.includes('master') || n.includes('cutoff')) knobMeshes.push(o);
+  });
+  lcdCanvas = document.createElement('canvas');
+  lcdCanvas.width = 512; lcdCanvas.height = 160;
+  lcdCtx = lcdCanvas.getContext('2d');
+  lcdTexture = new THREE.CanvasTexture(lcdCanvas);
+  if (lcdMesh) {
+    lcdMesh.material = new THREE.MeshBasicMaterial({ map: lcdTexture });
+    setStatus('LCD am Modell gefunden und aktiv. Drehregler: Laser drauf, Trigger halten, hoch/runter ziehen.');
+  } else {
+    if (lcdFallback) deviceRoot.remove(lcdFallback);
+    lcdFallback = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.22, 0.07),
+      new THREE.MeshBasicMaterial({ map: lcdTexture })
+    );
+    lcdFallback.position.set(0, 0.16, 0);
+    lcdFallback.rotation.x = -0.4;
+    deviceRoot.add(lcdFallback);
+    setStatus('Kein LCD-Bauteil im Modell benannt – Display schwebt über dem Gerät. Drehregler per Laser + Trigger ziehen.');
+  }
+  drawLCD(); updateStepLights();
+}
+function updateStepLights() {
+  stepMeshes.forEach((mesh, i) => {
+    if (!mesh || !mesh.material.emissive) return;
+    if (playing && i === currentStep) {
+      mesh.material.emissive.setHex(0xff0022);
+      mesh.material.emissiveIntensity = 2.2;
+    } else if (pattern[currentTrack][i]) {
+      mesh.material.emissive.setHex(0xcc4400);
+      mesh.material.emissiveIntensity = 0.7;
+    } else {
+      mesh.material.emissive.setHex(0x000000);
+      mesh.material.emissiveIntensity = 0;
+    }
+  });
+  drawLCD();
+}
+setInterval(() => { if (playing) updateStepLights(); }, 60);
+
+// Drehregler ziehen
+let activeKnob = null;
+function knobKind(name) {
+  const n = (name || '').toLowerCase();
+  if (n.includes('tempo')) return 'tempo';
+  if (n.includes('filter') || n.includes('cutoff')) return 'filter';
+  if (n.includes('tube') || n.includes('gain')) return 'tube';
+  if (n.includes('volume') || n.includes('master') || n.includes('level')) return 'volume';
+  return 'filter';
+}
+function applyKnob(kind, value) {
+  knobValues[kind] = value;
+  if (kind === 'tempo') {
+    const bpm = Math.round(THREE.MathUtils.clamp(value, 60, 200));
+    document.getElementById('bpm').value = bpm;
+    document.getElementById('bpmVal').textContent = bpm;
+  }
+  if (kind === 'volume') {
+    const v = THREE.MathUtils.clamp(value, 0, 100);
+    document.getElementById('vol').value = v;
+    if (masterGain) masterGain.gain.value = v / 100;
+  }
+  if (kind === 'filter' && masterFilter)
+    masterFilter.frequency.value = THREE.MathUtils.clamp(value, 200, 16000);
+  drawLCD();
+}
+
 // ---------- Controller ----------
 const ctrls = [];
 const raycaster = new THREE.Raycaster();
@@ -340,6 +453,7 @@ for (let i = 0; i < 2; i++) {
   c.addEventListener('connected', (e) => { c.userData.inputSource = e.data; });
   c.addEventListener('disconnected', () => { c.userData.inputSource = null; });
   c.addEventListener('selectstart', () => onSelect(c));
+  c.addEventListener('selectend', () => { if (activeKnob && activeKnob.ctrl === c) activeKnob = null; });
   c.addEventListener('squeezestart', () => onGrabStart(c));
   c.addEventListener('squeezeend', () => onGrabEnd(c));
   ctrls.push(c);
@@ -379,6 +493,16 @@ function onSelect(c) {
   const hits = raycaster.intersectObject(model, true);
   if (hits.length) {
     pulse(c, 0.5, 50);
+    const hitObj = hits[0].object;
+    const hn = (hitObj.name || '').toLowerCase();
+    if (knobMeshes.includes(hitObj) || hn.includes('knob')) {
+      const kind = knobKind(hitObj.name);
+      c.getWorldPosition(pa);
+      activeKnob = { ctrl: c, mesh: hitObj, kind, startY: pa.y,
+                     startVal: knobValues[kind], startRot: hitObj.rotation.y };
+      setStatus('Regler ' + kind + ': Trigger halten und Controller hoch/runter bewegen.');
+      return;
+    }
     const hitName = describeHit(hits[0]);
     if (!handleModelHit(hitName)) setStatus('Treffer: ' + hitName);
   }
@@ -538,6 +662,17 @@ renderer.setAnimationLoop(() => {
   controls.enabled = !presenting;
   if (!presenting) controls.update();
   updateGrab();
+  if (activeKnob) {
+    activeKnob.ctrl.getWorldPosition(pa);
+    const dy = pa.y - activeKnob.startY;
+    const range = activeKnob.kind === 'filter' ? 14000
+      : activeKnob.kind === 'tempo' ? 140 : 100;
+    const val = activeKnob.startVal + dy * range * 2;
+    applyKnob(activeKnob.kind, val);
+    activeKnob.mesh.rotation.y = activeKnob.startRot - dy * 6;
+    activeKnob.mesh.rotation.z = -dy * 2;
+    setStatus('Regler ' + activeKnob.kind + ': ' + Math.round(knobValues[activeKnob.kind]));
+  }
   if (presenting) ctrls.forEach(updateHover);
   renderer.render(scene, camera);
 });
