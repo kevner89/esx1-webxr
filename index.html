@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ESX-1 WebXR – Stufe 2</title>
+<title>ESX-1 WebXR – Stufe 3</title>
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
   #ui{position:fixed;left:10px;top:10px;z-index:10;display:flex;gap:8px;flex-wrap:wrap}
@@ -32,6 +32,7 @@
 <div id="ui">
   <label>GLB laden<input id="file" type="file" accept=".glb,model/gltf-binary"></label>
   <button id="vrBtn">VR starten</button>
+  <button id="mrBtn">Mixed Reality starten</button>
 </div>
 <div id="seq">
   <div class="row">
@@ -52,11 +53,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const statusEl = document.getElementById('status');
 const vrBtn = document.getElementById('vrBtn');
+const mrBtn = document.getElementById('mrBtn');
 const fileInput = document.getElementById('file');
 const setStatus = (t) => { statusEl.textContent = t; };
 
 // ---------- Renderer & Szene ----------
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setClearColor(0x000000, 0);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
@@ -390,10 +393,18 @@ function nearDevice(c) {
 }
 
 function onGrabStart(c) {
-  if (!nearDevice(c)) return;
+  if (!model) return;
+  let dist = null;
+  rayFrom(c);
+  const hits = raycaster.intersectObject(model, true);
+  if (hits.length) dist = hits[0].distance;
+  else if (nearDevice(c)) { c.getWorldPosition(pa); dist = pa.distanceTo(deviceRoot.position); }
+  else return;
+  c.userData.grabDist = Math.max(dist, 0.15);
   grabbers.add(c);
   pulse(c, 0.3, 40);
   startGrabState();
+  setStatus('Gerät gegriffen: ziehen zum Verschieben, Thumbstick hoch/runter = Abstand, links/rechts = drehen.');
 }
 
 function onGrabEnd(c) {
@@ -406,12 +417,12 @@ function startGrabState() {
   const arr = [...grabbers];
   if (arr.length === 1) {
     const c = arr[0];
-    c.getWorldPosition(pa);
-    c.getWorldQuaternion(qa);
+    rayFrom(c);
+    const target = raycaster.ray.origin.clone()
+      .add(raycaster.ray.direction.clone().multiplyScalar(c.userData.grabDist || 0.6));
     grabState = {
       mode: 'move',
-      offset: deviceRoot.position.clone().sub(pa),
-      relQ: qa.clone().invert().multiply(deviceRoot.quaternion.clone())
+      offset: deviceRoot.position.clone().sub(target)
     };
   } else if (arr.length === 2) {
     arr[0].getWorldPosition(pa);
@@ -430,10 +441,17 @@ function updateGrab() {
   const arr = [...grabbers];
   if (grabState.mode === 'move' && arr.length === 1) {
     const c = arr[0];
-    c.getWorldPosition(pa);
-    c.getWorldQuaternion(qa);
-    deviceRoot.position.copy(pa).add(grabState.offset);
-    deviceRoot.quaternion.copy(qa).multiply(grabState.relQ);
+    const gp = c.userData.inputSource && c.userData.inputSource.gamepad;
+    if (gp && gp.axes && gp.axes.length >= 4) {
+      const ax = gp.axes[2], ay = gp.axes[3];
+      if (Math.abs(ay) > 0.15) c.userData.grabDist =
+        THREE.MathUtils.clamp((c.userData.grabDist || 0.6) - ay * 0.01, 0.15, 3);
+      if (Math.abs(ax) > 0.15) deviceRoot.rotateY(-ax * 0.03);
+    }
+    rayFrom(c);
+    const target = raycaster.ray.origin.clone()
+      .add(raycaster.ray.direction.clone().multiplyScalar(c.userData.grabDist || 0.6));
+    deviceRoot.position.copy(target).add(grabState.offset);
   } else if (grabState.mode === 'scale' && arr.length === 2) {
     arr[0].getWorldPosition(pa);
     arr[1].getWorldPosition(pb);
@@ -467,33 +485,51 @@ renderer.domElement.addEventListener('click', (e) => {
 
 // ---------- VR-Session ----------
 if (!navigator.xr) {
-  vrBtn.disabled = true;
+  vrBtn.disabled = true; mrBtn.disabled = true;
   setStatus('Kein WebXR – Vorschau per Maus/Touch.');
 } else {
   navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
-    if (!ok) {
-      vrBtn.disabled = true;
-      setStatus('VR nicht verfügbar – Vorschau per Maus/Touch.');
-    }
+    if (!ok) vrBtn.disabled = true;
   }).catch(() => {});
+  navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
+    if (!ok) { mrBtn.disabled = true; mrBtn.textContent = 'Mixed Reality nicht verfügbar'; }
+  }).catch(() => { mrBtn.disabled = true; });
+}
+let sessionMode = 'vr';
+function applySessionMode() {
+  const ar = sessionMode === 'ar';
+  scene.background = ar ? null : new THREE.Color(0x0b0b0d);
+  floor.visible = !ar;
+  table.visible = !ar;
+  if (ar) hintMesh.visible = false;
+  else if (!model) hintMesh.visible = true;
 }
 
-vrBtn.addEventListener('click', async () => {
+async function startSession(mode) {
   try {
-    const session = await navigator.xr.requestSession('immersive-vr', {
-      optionalFeatures: ['local-floor']
-    });
+    const session = await navigator.xr.requestSession(
+      mode === 'ar' ? 'immersive-ar' : 'immersive-vr',
+      { optionalFeatures: ['local-floor'] }
+    );
+    sessionMode = mode;
+    applySessionMode();
     await renderer.xr.setSession(session);
-    setStatus('VR aktiv. Trigger = Laser, Grip am Gehäuse = greifen.');
+    setStatus(mode === 'ar'
+      ? 'Mixed Reality aktiv: Gerät per Grip-Laser greifen und frei im Raum platzieren.'
+      : 'VR aktiv. Trigger = Laser, Grip = Gerät frei ziehen.');
     session.addEventListener('end', () => {
       grabbers.clear();
       grabState = null;
-      setStatus('VR beendet.');
+      sessionMode = 'vr';
+      applySessionMode();
+      setStatus('Session beendet.');
     });
   } catch (err) {
-    setStatus('VR-Start fehlgeschlagen: ' + err.message);
+    setStatus((mode === 'ar' ? 'MR' : 'VR') + '-Start fehlgeschlagen: ' + err.message);
   }
-});
+}
+vrBtn.addEventListener('click', () => startSession('vr'));
+mrBtn.addEventListener('click', () => startSession('ar'));
 
 // ---------- Schleife ----------
 renderer.setAnimationLoop(() => {
