@@ -489,6 +489,7 @@ function buildOverlay() {
 
 // Drehregler ziehen
 let activeKnob = null;
+const pressAnims = [];
 function knobKind(name) {
   const n = (name || '').toLowerCase();
   if (n.includes('tempo')) return 'tempo';
@@ -598,6 +599,9 @@ function onSelect(c) {
   if (hits.length) {
     pulse(c, 0.5, 50);
     const hitObj = hits[0].object;
+    let btnObj = hitObj;
+    while (btnObj && !/(button|step|play|stop)/.test((btnObj.name || '').toLowerCase())) btnObj = btnObj.parent;
+    if (btnObj) pressButton(btnObj);
     let knobObj = hitObj;
     while (knobObj && !(knobObj.name || '').toLowerCase().includes('knob')) knobObj = knobObj.parent;
     if (knobObj) {
@@ -605,8 +609,8 @@ function onSelect(c) {
       c.getWorldPosition(pa);
       activeKnob = { ctrl: c, mesh: knobObj, kind, startY: pa.y,
                      startVal: knobValues[kind], startRot: knobObj.rotation.y,
-                     lastDy: 0, knobName: knobObj.name };
-      setStatus('Regler ' + knobObj.name + ': Trigger halten und Controller hoch/runter bewegen.');
+                     lastDy: 0, startX: pa.x, knobName: knobObj.name };
+      setStatus('Regler ' + knobObj.name + ': Trigger halten, Controller links/rechts oder hoch/runter bewegen.');
       return;
     }
     const hitName = describeHit(hits[0]);
@@ -793,9 +797,9 @@ renderer.setAnimationLoop(() => {
     applyKnob(activeKnob.kind, val);
     if (activeKnob.overlay) activeKnob.mesh.rotation.z = activeKnob.startRot - dy * 8;
     else {
-      const delta = dy - (activeKnob.lastDy || 0);
-      activeKnob.lastDy = dy;
-      activeKnob.mesh.rotateY(-delta * 10);
+      const delta = (dy + dx) - (activeKnob.lastDy || 0);
+      activeKnob.lastDy = dy + dx;
+      activeKnob.mesh.rotateY(-delta * 12);
     }
     setStatus('Regler ' + (activeKnob.knobName || activeKnob.kind) + ': ' + Math.round(knobValues[activeKnob.kind]));
   }
