@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESX-1 WebXR – Stufe 1</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#fff}
+  #ui{position:fixed;left:10px;top:10px;z-index:10;display:flex;gap:8px;flex-wrap:wrap}
+  #ui label,#ui button{background:#222;border:1px solid #666;border-radius:8px;padding:10px 14px;font-size:16px;color:#fff;cursor:pointer}
+  #ui button:disabled{opacity:.4;cursor:default}
+  #file{display:none}
+  #status{position:fixed;left:10px;bottom:10px;z-index:10;background:rgba(0,0,0,.6);padding:6px 10px;border-radius:6px;font-size:14px;max-width:92vw}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="ui">
+  <label>GLB laden<input id="file" type="file" accept=".glb,model/gltf-binary"></label>
+  <button id="vrBtn">VR starten</button>
+</div>
+<div id="status">Bitte ESX1_Assembled.glb laden.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const statusEl = document.getElementById('status');
+const vrBtn = document.getElementById('vrBtn');
+const fileInput = document.getElementById('file');
+const setStatus = (t) => { statusEl.textContent = t; };
+
+// ---------- Renderer & Szene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0b0d);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x303030, 1.1));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
+keyLight.position.set(1, 3, 2);
+scene.add(keyLight);
+
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 50);
+camera.position.set(0, 1.3, 0.4);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.0, -0.6);
+controls.update();
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(6, 48),
+  new THREE.MeshStandardMaterial({ color: 0x151518, roughness: 1 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+// Tisch: Oberkante 0,9 m hoch, 0,6 m vor dem Spieler
+const TABLE_TOP_Y = 0.9;
+const TABLE_Z = -0.6;
+const table = new THREE.Mesh(
+  new THREE.BoxGeometry(1.2, 0.05, 0.8),
+  new THREE.MeshStandardMaterial({ color: 0x2a2a30, roughness: 0.8 })
+);
+table.position.set(0, TABLE_TOP_Y - 0.025, TABLE_Z);
+scene.add(table);
+
+// Hinweis auf der Tischplatte, solange kein Modell geladen ist
+function makeHintTexture(text) {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = '#181818';
+  g.fillRect(0, 0, 1024, 512);
+  g.fillStyle = '#ffd34d';
+  g.font = 'bold 52px sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(text, 512, 256);
+  return new THREE.CanvasTexture(c);
+}
+const hintMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.7, 0.35),
+  new THREE.MeshBasicMaterial({ map: makeHintTexture('Bitte ESX1_Assembled.glb laden') })
+);
+hintMesh.rotation.x = -Math.PI / 2;
+hintMesh.position.set(0, TABLE_TOP_Y + 0.002, TABLE_Z);
+scene.add(hintMesh);
+
+// Wurzel für das Gerät: wird auf dem Tisch platziert, greifbar und drehbar
+const deviceRoot = new THREE.Group();
+deviceRoot.position.set(0, TABLE_TOP_Y, TABLE_Z);
+scene.add(deviceRoot);
+let model = null;
+
+// ---------- GLB laden (exakt das hochgeladene Modell, nur Größe und Lage angepasst) ----------
+function placeOnTable(obj) {
+  deviceRoot.position.set(0, 0, 0);
+  deviceRoot.scale.set(1, 1, 1);
+  deviceRoot.quaternion.identity();
+  obj.position.set(0, 0, 0);
+  obj.quaternion.identity();
+  obj.scale.set(1, 1, 1);
+  obj.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+  if (!maxDim) return;
+
+  // Gesamtgröße so skalieren, dass die größte Kante 0,5 m beträgt (Proportionen bleiben)
+  obj.scale.setScalar(0.5 / maxDim);
+  obj.updateMatrixWorld(true);
+
+  const box2 = new THREE.Box3().setFromObject(obj);
+  const c = box2.getCenter(new THREE.Vector3());
+  obj.position.set(-c.x, -box2.min.y, -c.z);
+
+  deviceRoot.position.set(0, TABLE_TOP_Y, TABLE_Z);
+}
+
+const gltfLoader = new GLTFLoader();
+fileInput.addEventListener('change', (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  setStatus('Lade ' + file.name + ' …');
+  const url = URL.createObjectURL(file);
+  gltfLoader.load(
+    url,
+    (gltf) => {
+      if (model) deviceRoot.remove(model);
+      model = gltf.scene;
+      deviceRoot.add(model);
+      placeOnTable(model);
+      hintMesh.visible = false;
+      URL.revokeObjectURL(url);
+      setStatus('Modell geladen. Grip am Gehäuse greift es, Trigger auf ein Teil zeigt seinen Namen.');
+    },
+    undefined,
+    (err) => {
+      URL.revokeObjectURL(url);
+      setStatus('Ladefehler: ' + (err.message || err));
+    }
+  );
+});
+
+// ---------- Controller ----------
+const ctrls = [];
+const raycaster = new THREE.Raycaster();
+const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+const qa = new THREE.Quaternion();
+const grabbers = new Set();
+let grabState = null;
+
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  scene.add(c);
+
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, 0, -1)
+  ]);
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x66ccff }));
+  line.scale.z = 3;
+  c.add(line);
+
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.03, 0.03, 0.09),
+    new THREE.MeshStandardMaterial({ color: 0x444444 })
+  );
+  c.add(body);
+
+  c.userData.line = line;
+  c.addEventListener('connected', (e) => { c.userData.inputSource = e.data; });
+  c.addEventListener('disconnected', () => { c.userData.inputSource = null; });
+  c.addEventListener('selectstart', () => onSelect(c));
+  c.addEventListener('squeezestart', () => onGrabStart(c));
+  c.addEventListener('squeezeend', () => onGrabEnd(c));
+  ctrls.push(c);
+}
+
+function rayFrom(obj) {
+  obj.getWorldPosition(pa);
+  obj.getWorldQuaternion(qa);
+  raycaster.ray.origin.copy(pa);
+  raycaster.ray.direction.set(0, 0, -1).applyQuaternion(qa).normalize();
+}
+
+function pulse(c, intensity, ms) {
+  try {
+    const p = c.userData.inputSource?.gamepad?.hapticActuators?.[0]?.pulse(intensity, ms);
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) { /* Haptik nicht verfügbar */ }
+}
+
+function findESXName(obj) {
+  let o = obj;
+  while (o) {
+    if (o.name && o.name.startsWith('ESX1_')) return o.name;
+    o = o.parent;
+  }
+  return null;
+}
+
+function describeHit(hit) {
+  return findESXName(hit.object) || ('ohne ESX1-Namen: ' + (hit.object.name || hit.object.type));
+}
+
+// Trigger: Laser auf das Modell, Namen des Treffers anzeigen
+function onSelect(c) {
+  if (!model) { setStatus('Kein Modell geladen. Bitte ESX1_Assembled.glb laden.'); return; }
+  rayFrom(c);
+  const hits = raycaster.intersectObject(model, true);
+  if (hits.length) {
+    pulse(c, 0.5, 50);
+    setStatus('Treffer: ' + describeHit(hits[0]));
+  }
+}
+
+// Grip: Gerät greifen, wenn der Controller nah am Gehäuse ist
+function nearDevice(c) {
+  if (!model) return false;
+  const box = new THREE.Box3().setFromObject(deviceRoot);
+  box.expandByScalar(0.08);
+  c.getWorldPosition(pa);
+  return box.containsPoint(pa);
+}
+
+function onGrabStart(c) {
+  if (!nearDevice(c)) return;
+  grabbers.add(c);
+  pulse(c, 0.3, 40);
+  startGrabState();
+}
+
+function onGrabEnd(c) {
+  grabbers.delete(c);
+  if (grabbers.size === 0) grabState = null;
+  else startGrabState();
+}
+
+function startGrabState() {
+  const arr = [...grabbers];
+  if (arr.length === 1) {
+    const c = arr[0];
+    c.getWorldPosition(pa);
+    c.getWorldQuaternion(qa);
+    grabState = {
+      mode: 'move',
+      offset: deviceRoot.position.clone().sub(pa),
+      relQ: qa.clone().invert().multiply(deviceRoot.quaternion.clone())
+    };
+  } else if (arr.length === 2) {
+    arr[0].getWorldPosition(pa);
+    arr[1].getWorldPosition(pb);
+    grabState = {
+      mode: 'scale',
+      startDist: Math.max(pa.distanceTo(pb), 0.01),
+      startScale: deviceRoot.scale.x
+    };
+  }
+}
+
+// Jeden Frame: Gerät der Hand folgen lassen bzw. mit zwei Händen skalieren
+function updateGrab() {
+  if (!grabState) return;
+  const arr = [...grabbers];
+  if (grabState.mode === 'move' && arr.length === 1) {
+    const c = arr[0];
+    c.getWorldPosition(pa);
+    c.getWorldQuaternion(qa);
+    deviceRoot.position.copy(pa).add(grabState.offset);
+    deviceRoot.quaternion.copy(qa).multiply(grabState.relQ);
+  } else if (grabState.mode === 'scale' && arr.length === 2) {
+    arr[0].getWorldPosition(pa);
+    arr[1].getWorldPosition(pb);
+    const d = pa.distanceTo(pb);
+    const s = THREE.MathUtils.clamp(grabState.startScale * d / grabState.startDist, 0.2, 3);
+    deviceRoot.scale.setScalar(s);
+    deviceRoot.position.copy(pa).add(pb).multiplyScalar(0.5);
+  }
+}
+
+// Laser wird grün, wenn er auf das Modell zeigt
+function updateHover(c) {
+  let hit = false;
+  if (model) {
+    rayFrom(c);
+    hit = raycaster.intersectObject(model, true).length > 0;
+  }
+  c.userData.line.material.color.set(hit ? 0x00ff88 : 0x66ccff);
+}
+
+// ---------- Desktop-Vorschau: Klick auf das Modell ----------
+const mouse = new THREE.Vector2();
+renderer.domElement.addEventListener('click', (e) => {
+  if (renderer.xr.isPresenting || !model) return;
+  mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+  mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObject(model, true);
+  if (hits.length) setStatus('Treffer: ' + describeHit(hits[0]));
+});
+
+// ---------- VR-Session ----------
+if (!navigator.xr) {
+  vrBtn.disabled = true;
+  setStatus('Kein WebXR – Vorschau per Maus/Touch.');
+} else {
+  navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
+    if (!ok) {
+      vrBtn.disabled = true;
+      setStatus('VR nicht verfügbar – Vorschau per Maus/Touch.');
+    }
+  }).catch(() => {});
+}
+
+vrBtn.addEventListener('click', async () => {
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', {
+      optionalFeatures: ['local-floor']
+    });
+    await renderer.xr.setSession(session);
+    setStatus('VR aktiv. Trigger = Laser, Grip am Gehäuse = greifen.');
+    session.addEventListener('end', () => {
+      grabbers.clear();
+      grabState = null;
+      setStatus('VR beendet.');
+    });
+  } catch (err) {
+    setStatus('VR-Start fehlgeschlagen: ' + err.message);
+  }
+});
+
+// ---------- Schleife ----------
+renderer.setAnimationLoop(() => {
+  const presenting = renderer.xr.isPresenting;
+  controls.enabled = !presenting;
+  if (!presenting) controls.update();
+  updateGrab();
+  if (presenting) ctrls.forEach(updateHover);
+  renderer.render(scene, camera);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
